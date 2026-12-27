@@ -54,7 +54,7 @@ public class MainActivity extends Activity {
     private GLSurfaceView surface;
     private Scanner scanner;
     private Session session;
-    private boolean installRequested, torch, saving;
+    private boolean installRequested, torch, saving, autoFocus;
     private int savedPoints;
 
     private FrameLayout root;
@@ -295,6 +295,7 @@ public class MainActivity extends Activity {
             return "Poruszaj powoli telefonem na boki, szukam pozycji.";
         }
         if (scanner.map.full()) return "Mapa jest pe\u0142na. Zapisz j\u0105 i zacznij now\u0105.";
+        if (scanner.recording && scanner.lost) return "Zgubi\u0142em miejsce. Wr\u00F3\u0107 powoli do zeskanowanych mebli, dopasuj\u0119 si\u0119 sam.";
         if (!scanner.recording) return points == 0 ? "Gotowe. Naci\u015Bnij Start i id\u017A powoli bokiem." : "Pauza. Zapisz skan albo skanuj dalej.";
         if (points < 500 && ms > 2500) return "Przesuwaj telefon w bok, nie obracaj si\u0119 w miejscu.";
         return "";
@@ -305,6 +306,7 @@ public class MainActivity extends Activity {
             "Dok\u0142adno\u015B\u0107: " + Math.round(scanner.voxel * 100) + " cm",
             "Zasi\u0119g: " + Math.round(scanner.range) + " m",
             torch ? "Wy\u0142\u0105cz lamp\u0119" : "W\u0142\u0105cz lamp\u0119",
+            autoFocus ? "Ostro\u015B\u0107: automatyczna" : "Ostro\u015B\u0107: sta\u0142a (stabilniej)",
             "Nowy skan (usu\u0144 obecny)",
             "Test aparat\u00F3w",
             "Raport do wys\u0142ania"};
@@ -312,8 +314,9 @@ public class MainActivity extends Activity {
             if (i == 0) chooseVoxel();
             else if (i == 1) chooseRange();
             else if (i == 2) toggleTorch();
-            else if (i == 3) confirmClear(scanner.voxel);
-            else if (i == 4) textDialog("Test aparat\u00F3w", CameraReport.build(this));
+            else if (i == 3) toggleFocus();
+            else if (i == 4) confirmClear(scanner.voxel);
+            else if (i == 5) textDialog("Test aparat\u00F3w", CameraReport.build(this));
             else textDialog("Raport", report());
         }).show();
     }
@@ -473,7 +476,7 @@ public class MainActivity extends Activity {
             } else {
                 Config c = s.getConfig();
                 c.setDepthMode(Config.DepthMode.RAW_DEPTH_ONLY);
-                c.setFocusMode(Config.FocusMode.AUTO);
+                c.setFocusMode(autoFocus ? Config.FocusMode.AUTO : Config.FocusMode.FIXED);
                 c.setUpdateMode(Config.UpdateMode.LATEST_CAMERA_IMAGE);
                 c.setPlaneFindingMode(Config.PlaneFindingMode.DISABLED);
                 c.setLightEstimationMode(Config.LightEstimationMode.DISABLED);
@@ -513,6 +516,18 @@ public class MainActivity extends Activity {
         } catch (RuntimeException e) {
             remember(e);
             Toast.makeText(this, "Telefon nie pozwala w\u0142\u0105czy\u0107 lampy podczas skanu", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void toggleFocus() {
+        if (session == null) return;
+        try {
+            Config c = session.getConfig();
+            c.setFocusMode(autoFocus ? Config.FocusMode.FIXED : Config.FocusMode.AUTO);
+            session.configure(c);
+            autoFocus = !autoFocus;
+        } catch (RuntimeException e) {
+            remember(e);
         }
     }
 
@@ -564,8 +579,11 @@ public class MainActivity extends Activity {
     private String report() {
         String last = prefs().getString("last", "brak");
         return "Telefon: " + Build.MANUFACTURER + " " + Build.MODEL + ", Android " + Build.VERSION.RELEASE
-                + "\nPunkty: " + scanner.map.confirmed() + " / " + scanner.map.size()
+                + "\nWersja 1.1\nPunkty: " + scanner.map.confirmed() + " / " + scanner.map.size()
                 + "\nKlatki dodane: " + scanner.fused + ", pomini\u0119te (za szybko): " + scanner.skippedFast
+                + "\nSkoki pozycji: " + scanner.keeper.jumps + ", najwi\u0119kszy " + Math.round(scanner.keeper.maxJump * 100) + " cm"
+                + "\nUtraty \u015Bledzenia: " + scanner.keeper.losses + ", klatki dopasowane: " + scanner.keeper.corrected
+                + ", odrzucone: " + scanner.keeper.rejected
                 + "\nDok\u0142adno\u015B\u0107 " + scanner.voxel + " m, zasi\u0119g " + scanner.range + " m"
                 + "\n\n" + CameraReport.build(this)
                 + "\n\nOstatni b\u0142\u0105d: " + last.substring(0, Math.min(1500, last.length()));

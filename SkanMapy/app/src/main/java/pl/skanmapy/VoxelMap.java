@@ -8,7 +8,7 @@ import java.util.BitSet;
 final class VoxelMap {
     static final int BLOCK = 4096;
     static final int STRIDE = 16; // x,y,z float + rgba
-    static final int CONFIRM = 2; // punkt pokazujemy dopiero, gdy widzialy go 2 rozne klatki
+    static final int CONFIRM = 3; // punkt pokazujemy dopiero, gdy widzialy go 3 rozne klatki
 
     final int capacity;
     private final int mask;

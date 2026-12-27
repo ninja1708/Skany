@@ -55,6 +55,44 @@ final class DepthFrame {
         return n;
     }
 
+    float[] sampleXyz = new float[0], sampleN = new float[0];
+
+    /** Rzadka probka punktow z kierunkiem powierzchni, do dopasowania klatki do mapy. */
+    int sample(float minM, float maxM, int minConf) {
+        final int st = 3, r = 2;
+        int cap = (w / st + 1) * (h / st + 1) * 3;
+        if (sampleXyz.length != cap) {
+            sampleXyz = new float[cap];
+            sampleN = new float[cap];
+        }
+        int n = 0;
+        for (int j = r; j < h - r; j += st) {
+            for (int i = r; i < w - r; i += st) {
+                int k = j * w + i, mm = depth[k] & 0xFFFF;
+                if (mm < minM * 1000 || mm > maxM * 1000 || (conf[k] & 255) < minConf) continue;
+                int l = depth[k - r] & 0xFFFF, q = depth[k + r] & 0xFFFF, a = depth[k - r * w] & 0xFFFF, b = depth[k + r * w] & 0xFFFF;
+                int tol = mm / 10;
+                if (l == 0 || q == 0 || a == 0 || b == 0 || Math.abs(l - q) > tol || Math.abs(a - b) > tol) continue;
+                float d = mm * 0.001f, x = (i + 0.5f - dcx) / dfx, y = (dcy - j - 0.5f) / dfy;
+                float dl = l * 0.001f, dq = q * 0.001f, da = a * 0.001f, db = b * 0.001f, ex = r / dfx, ey = r / dfy;
+                float ux = (x + ex) * dq - (x - ex) * dl, uy = y * (dq - dl), uz = -(dq - dl);
+                float vx = x * (da - db), vy = (y + ey) * da - (y - ey) * db, vz = -(da - db);
+                float nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+                float len = (float) Math.sqrt(nx * nx + ny * ny + nz * nz);
+                if (len < 1e-9f) continue;
+                nx /= len;
+                ny /= len;
+                nz /= len;
+                for (int c = 0; c < 3; c++) {
+                    sampleXyz[3 * n + c] = pose[c] * x * d + pose[4 + c] * y * d - pose[8 + c] * d + pose[12 + c];
+                    sampleN[3 * n + c] = pose[c] * nx + pose[4 + c] * ny + pose[8 + c] * nz;
+                }
+                n++;
+            }
+        }
+        return n;
+    }
+
     private boolean jump(int mm, int k, int tol) {
         int o = depth[k] & 0xFFFF;
         return o != 0 && Math.abs(o - mm) > tol;

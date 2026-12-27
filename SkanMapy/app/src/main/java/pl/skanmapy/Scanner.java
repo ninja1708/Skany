@@ -26,6 +26,7 @@ final class Scanner implements GLSurfaceView.Renderer {
     final VoxelMap map = new VoxelMap(1_500_000);
     final MapView3D view = new MapView3D(map);
     private final CameraBackground background = new CameraBackground();
+    final PoseKeeper keeper = new PoseKeeper();
     private final SpeedGuard guard = new SpeedGuard();
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final AtomicBoolean busy = new AtomicBoolean();
@@ -44,12 +45,12 @@ final class Scanner implements GLSurfaceView.Renderer {
     // Odczytywane przez interfejs
     volatile int speedLevel;
     volatile float degPerSec;
-    volatile boolean tracking;
+    volatile boolean tracking, lost;
     volatile TrackingFailureReason failure = TrackingFailureReason.NONE;
     volatile int fused, skippedFast;
     volatile Throwable error;
 
-    private final float[] m = new float[16], fusedAt = new float[16], t = new float[3], q = new float[4];
+    private final float[] m = new float[16], fusedAt = new float[16], mapPose = new float[16], t = new float[3], q = new float[4];
     private long lastDepthNs;
     private int frameId;
     private float sceneDepth;
@@ -72,7 +73,10 @@ final class Scanner implements GLSurfaceView.Renderer {
     void clear(float newVoxel) {
         generation++;
         voxel = newVoxel;
-        map.clear(newVoxel);
+        worker.execute(() -> {
+            map.clear(newVoxel);
+            keeper.clear();
+        });
         view.clearPath();
         fused = skippedFast = 0;
         haveFused = false;
@@ -127,6 +131,7 @@ final class Scanner implements GLSurfaceView.Renderer {
         tracking = cam.getTrackingState() == TrackingState.TRACKING;
         failure = cam.getTrackingFailureReason();
         if (!tracking) {
+            keeper.trackingLost();
             guard.reset();
             speedLevel = failure == TrackingFailureReason.EXCESSIVE_MOTION ? SpeedGuard.TOO_FAST : SpeedGuard.OK;
             return;
@@ -135,17 +140,21 @@ final class Scanner implements GLSurfaceView.Renderer {
         pose.toMatrix(m, 0);
         pose.getTranslation(t, 0);
         pose.getRotationQuaternion(q, 0);
+        // Skok pozycji to blad ARCore, a nie ruch reki, wiec nie ma ostrzegac o tempie.
+        if (keeper.track(frame.getTimestamp(), m)) guard.reset();
         CameraIntrinsics ci = cam.getImageIntrinsics();
         float f640 = ci.getFocalLength()[0] * 640f / ci.getImageDimensions()[0];
         speedLevel = guard.update(frame.getTimestamp(), t, q, f640, exposure(frame), sceneDepth);
         degPerSec = guard.degPerSec;
-        view.setPose(m, recording);
+        keeper.toMap(m, mapPose);
+        lost = keeper.lost();
+        view.setPose(mapPose, recording && !lost);
         if (!recording || map.full()) return;
         if (speedLevel == SpeedGuard.TOO_FAST) {
             skippedFast++;
             return;
         }
-        if (haveFused && !movedEnough()) return;
+        if (haveFused && !lost && !movedEnough()) return;
         if (!busy.compareAndSet(false, true)) return;
         boolean started = false;
         try {
@@ -165,7 +174,11 @@ final class Scanner implements GLSurfaceView.Renderer {
         try {
             sceneDepth = df.medianDepth();
             int n = df.unproject(0.2f, range, 100);
-            if (gen == generation) {
+            int s = df.sample(0.2f, range, 100);
+            Aligner.Fix fix = keeper.check(df.sampleXyz, df.sampleN, s, sceneDepth);
+            if (fix != null && gen == generation) {
+                fix.apply(df.outXyz, df.outXyz, n);
+                keeper.added(df.outXyz, n);
                 map.add(n, df.outXyz, df.outRgb, df.id);
                 fused++;
             }
